@@ -4,7 +4,7 @@
 
     "left": -10.25
   },
-  "absoluteEncoderOffset": 69.9,
+  "absoluteEncoderOffset": 249.9,
   "drive": {
     "type": "falcon",
     "id": 3,
