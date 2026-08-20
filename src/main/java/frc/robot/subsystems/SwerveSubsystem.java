@@ -7,116 +7,137 @@ package frc.robot.subsystems;
 import java.io.File;
 import java.util.function.DoubleSupplier;
 
-import com.ctre.phoenix.sensors.PigeonIMU;
 import com.ctre.phoenix6.hardware.CANcoder;
 
 import edu.wpi.first.wpilibj.DriverStation;
 import edu.wpi.first.wpilibj.Filesystem;
 import edu.wpi.first.wpilibj.smartdashboard.SmartDashboard;
-import swervelib.parser.SwerveParser;
-import swervelib.SwerveDrive;
-import edu.wpi.first.math.controller.PIDController;
 import edu.wpi.first.math.geometry.Pose2d;
-import edu.wpi.first.math.geometry.Rotation2d;
 import edu.wpi.first.math.geometry.Rotation3d;
 import edu.wpi.first.math.geometry.Translation2d;
 import edu.wpi.first.wpilibj2.command.Command;
 import edu.wpi.first.wpilibj2.command.InstantCommand;
 import edu.wpi.first.wpilibj2.command.SubsystemBase;
+import swervelib.SwerveDrive;
+import swervelib.parser.SwerveParser;
 
+import static frc.robot.Constants.SwerveConstants.*;
+
+/**
+ * Swerve drive subsystem. Reads its physical configuration from
+ * {@code src/main/deploy/swerve/swervedrive.json} at construction time.
+ */
 public class SwerveSubsystem extends SubsystemBase {
 
-  private static final double maximumSpeed = 1;
-  File directory = new File(Filesystem.getDeployDirectory(),"swerve");
-  SwerveDrive  swerveDrive;
-  PigeonIMU pigeon = new PigeonIMU(20);
-  private static final Pose2d bluePose = new Pose2d(3.560, 4.035, new Rotation2d(0));
-  private static final Pose2d redPose  = new Pose2d(12.977, 4.035, new Rotation2d(Math.toRadians(0)));
-  CANcoder frontleft = new CANcoder(11);
-  CANcoder frontright = new CANcoder(12);
-  CANcoder backleft = new CANcoder(14);
-  CANcoder backright = new CANcoder(13);
+  private static final double kMaxSpeedFraction = 1.0;
 
-  PIDController pidController = new PIDController(2, 0, 0);
+  private final File directory = new File(Filesystem.getDeployDirectory(), "swerve");
+  private final SwerveDrive swerveDrive;
+
+  private final CANcoder frontLeftCancoder  = new CANcoder(kFrontLeftCancoderId);
+  private final CANcoder frontRightCancoder = new CANcoder(kFrontRightCancoderId);
+  private final CANcoder backLeftCancoder   = new CANcoder(kBackLeftCancoderId);
+  private final CANcoder backRightCancoder  = new CANcoder(kBackRightCancoderId);
 
   /** Creates a new SwerveSubsystem. */
   public SwerveSubsystem() {
-  try
-  {
-    swerveDrive = new SwerveParser(directory).createSwerveDrive(maximumSpeed);
-    this.swerveDrive.setModuleEncoderAutoSynchronize(true, 1);
-  }
-  catch (Exception e) {
-    throw new RuntimeException(e);
-  }
-  swerveDrive.setGyro(new Rotation3d(0, 0, 0));
+    try {
+      swerveDrive = new SwerveParser(directory).createSwerveDrive(kMaxSpeedFraction);
+      swerveDrive.setModuleEncoderAutoSynchronize(true, 1);
+    } catch (Exception e) {
+      throw new RuntimeException("Failed to parse swerve deploy directory: " + directory, e);
+    }
+    swerveDrive.setGyro(new Rotation3d(0, 0, 0));
   }
 
-  public Command driveTeleop (DoubleSupplier translationX, DoubleSupplier translationY, DoubleSupplier angularRotationX)
-   {
+  /**
+   * Default teleop drive. Inputs are normalised [-1, 1] sticks from the controller.
+   */
+  public Command driveTeleop(
+      DoubleSupplier translationX,
+      DoubleSupplier translationY,
+      DoubleSupplier angularRotationX) {
     return run(() -> {
-      swerveDrive.drive(new Translation2d(-translationX.getAsDouble() * swerveDrive.getMaximumChassisVelocity(),
-        -translationY.getAsDouble() * swerveDrive.getMaximumChassisVelocity()),
-      -angularRotationX.getAsDouble() * swerveDrive.getMaximumChassisAngularVelocity(),
-      true,
-      false);
+      swerveDrive.drive(
+          new Translation2d(
+              -translationX.getAsDouble() * swerveDrive.getMaximumChassisVelocity(),
+              -translationY.getAsDouble() * swerveDrive.getMaximumChassisVelocity()),
+          -angularRotationX.getAsDouble() * swerveDrive.getMaximumChassisAngularVelocity(),
+          true,
+          false);
     });
   }
-public Command commandGirar ()
-   {
-    return run(() -> {
-      swerveDrive.drive(new Translation2d(0, 0), 2, true, false);
-    });
+
+  /**
+   * Spin in place at {@link SwerveConstants#kSpinRotationFraction} of maximum angular velocity.
+   * Fraction-based so the value scales automatically when the robot's max angular vel is tuned.
+   */
+  public Command commandGirar() {
+    return run(() -> swerveDrive.drive(
+        new Translation2d(0, 0),
+        kSpinRotationFraction * swerveDrive.getMaximumChassisAngularVelocity(),
+        true,
+        false));
   }
+
   public void resetOdometry(Pose2d pose) {
     swerveDrive.resetOdometry(pose);
   }
 
-  public Command resetPoseByAlliance(){
+  /**
+   * Reset the robot's pose to the alliance's start position. If the alliance is
+   * unknown (no FMS / DS not ready), fail loudly via {@link DriverStation#reportError}
+   * instead of silently picking a wrong pose — wrong initial pose is the #1 cause of
+   * "auto drove into the wall" incidents.
+   */
+  public Command resetPoseByAlliance() {
     return new InstantCommand(() -> {
       var alliance = DriverStation.getAlliance();
-      Pose2d inicialPose = (alliance.isPresent() && alliance.get() == DriverStation.Alliance.Blue)
-      ? bluePose
-      : redPose;
-      this.resetOdometry(inicialPose);
+      if (alliance.isEmpty()) {
+        DriverStation.reportError(
+            "resetPoseByAlliance: alliance unknown, refusing to reset odometry", false);
+        return;
+      }
+      Pose2d startPose = (alliance.get() == DriverStation.Alliance.Blue)
+          ? kBlueStartPose
+          : kRedStartPose;
+      this.resetOdometry(startPose);
     });
   }
-  public double getCancoderDegrees(CANcoder cancoder) {
-    double rotations = cancoder.getAbsolutePosition().getValueAsDouble();
-    return rotations * 360.0;
+
+  /**
+   * CANcoder absolute position in degrees. Phoenix 6 reports a
+   * {@code StatusSignal<Angle>} whose value is in the SI unit (radians); the
+   * historical bug here was multiplying that by 360 directly, producing
+   * nonsense on the dashboard. Use the unit-aware converter instead.
+   */
+  public static double getCancoderDegrees(CANcoder cancoder) {
+    return cancoder.getAbsolutePosition().getValue().in(edu.wpi.first.units.Units.Degrees);
   }
-  
+
   @Override
   public void periodic() {
-if(swerveDrive != null){
+    // Module order in swervedrive.json: [FL, FR, BL, BR] — index 0..3.
+    var modules = swerveDrive.getModules();
+    var pose = swerveDrive.getPose();
 
-      SmartDashboard.putNumber("FR CanCoder", getCancoderDegrees(frontright));
-      SmartDashboard.putNumber("FL CanCoder", getCancoderDegrees(frontleft));
-      SmartDashboard.putNumber("BR CanCoder", getCancoderDegrees(backright));
-      SmartDashboard.putNumber("BL CanCoder", getCancoderDegrees(backleft));
-          SmartDashboard.putNumber("Swerve/Encoder Absoluto FL",
-    
-        swerveDrive.getModules()[0].getAbsolutePosition()); // Front Left
-        
-    SmartDashboard.putNumber("Swerve/Encoder Absoluto FR", 
-        swerveDrive.getModules()[1].getAbsolutePosition()); // Front Right
-        
-    SmartDashboard.putNumber("Swerve/Encoder Absoluto BL", 
-        swerveDrive.getModules()[2].getAbsolutePosition()); // Back Left
-        
-    SmartDashboard.putNumber("Swerve/Encoder Absoluto BR", 
-        swerveDrive.getModules()[3].getAbsolutePosition()); // Back Right
-    SmartDashboard.putNumber("X: ", swerveDrive.getPose().getX());
-    SmartDashboard.putNumber("Y: ", swerveDrive.getPose().getY());
+    SmartDashboard.putNumber("Cancoder/FL", getCancoderDegrees(frontLeftCancoder));
+    SmartDashboard.putNumber("Cancoder/FR", getCancoderDegrees(frontRightCancoder));
+    SmartDashboard.putNumber("Cancoder/BL", getCancoderDegrees(backLeftCancoder));
+    SmartDashboard.putNumber("Cancoder/BR", getCancoderDegrees(backRightCancoder));
 
-    SmartDashboard.putNumber("Swerve Module velocity 1", swerveDrive.getModules()[0].getDriveMotor().getVelocity());
-    SmartDashboard.putNumber("Swerve Module velocity 2", swerveDrive.getModules()[1].getDriveMotor().getVelocity());
-    SmartDashboard.putNumber("Swerve Module velocity 3", swerveDrive.getModules()[2].getDriveMotor().getVelocity());
-    SmartDashboard.putNumber("Swerve Module velocity 4", swerveDrive.getModules()[3].getDriveMotor().getVelocity());
+    SmartDashboard.putNumber("Module/AbsPos/0", modules[0].getAbsolutePosition()); // FL
+    SmartDashboard.putNumber("Module/AbsPos/1", modules[1].getAbsolutePosition()); // FR
+    SmartDashboard.putNumber("Module/AbsPos/2", modules[2].getAbsolutePosition()); // BL
+    SmartDashboard.putNumber("Module/AbsPos/3", modules[3].getAbsolutePosition()); // BR
 
-    SmartDashboard.putNumber(
-    "Heading",
-    swerveDrive.getPose().getRotation().getDegrees()
-);
-      }  }
+    SmartDashboard.putNumber("Module/Velocity/0", modules[0].getDriveMotor().getVelocity());
+    SmartDashboard.putNumber("Module/Velocity/1", modules[1].getDriveMotor().getVelocity());
+    SmartDashboard.putNumber("Module/Velocity/2", modules[2].getDriveMotor().getVelocity());
+    SmartDashboard.putNumber("Module/Velocity/3", modules[3].getDriveMotor().getVelocity());
+
+    SmartDashboard.putNumber("Pose/X", pose.getX());
+    SmartDashboard.putNumber("Pose/Y", pose.getY());
+    SmartDashboard.putNumber("Pose/Heading", pose.getRotation().getDegrees());
+  }
 }
